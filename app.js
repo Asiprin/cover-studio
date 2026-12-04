@@ -65,10 +65,13 @@ const state = {
   layoutLocked: true,
   personDrag: null,
   sceneDrag: null,
+  adjustmentMode: "sync",
+  ratioAdjustments: {},
   selectedTarget: "none",
   titleHitAreas: [],
   pendingTextClick: null,
   textEditorOriginal: "",
+  editingTitleInputId: null,
   zoom: 1,
   renderQueued: false
 };
@@ -78,6 +81,7 @@ const defaults = {
   line2Input: "我第一筷子不夹肉",
   fontFamily: "Source Han Serif CN",
   fontWeight: "900",
+  titleAlign: "auto",
   backgroundColor: "#eef0ec",
   outlineColor: "#ffffff",
   outlineStyle: "fold",
@@ -94,6 +98,16 @@ const defaults = {
   markerHeight: "70",
   brushX: "0",
   brushY: "25",
+  textShadowEnabled: "false",
+  textShadowColor: "#000000",
+  textShadowOpacity: "35",
+  textShadowDistance: "8",
+  textShadowAngle: "135",
+  textShadowBlur: "6",
+  titleBackdropColor: "#000000",
+  titleBackdropOpacity: "38",
+  titleBackdropHeight: "190",
+  titleBackdropFeather: "28",
   mediaHeight: "58",
   mediaY: "35",
   brightness: "100",
@@ -142,6 +156,24 @@ const BACKGROUND_FILTER_IDS = new Set([
   "backgroundTemperature",
   "backgroundBlur",
   "vignette"
+]);
+const RATIO_ADJUSTMENT_IDS = new Set([
+  "outlineColor",
+  "outlineStyle",
+  "outlineWidth",
+  "edgePrecision",
+  "personScale",
+  "personX",
+  "personY",
+  "personFilterPreset",
+  "mediaHeight",
+  "mediaY",
+  "backgroundFilterPreset",
+  "sceneScale",
+  "sceneX",
+  "sceneY",
+  ...PERSON_FILTER_IDS,
+  ...BACKGROUND_FILTER_IDS
 ]);
 
 const PERSON_FILTER_PRESETS = {
@@ -418,7 +450,7 @@ const TEMPLATE_STYLES = {
   },
   "ikb": {
     family: "swiss",
-    fontFamily: "PingFang SC",
+    fontFamily: "Source Han Serif CN",
     fontWeight: "300",
     backgroundColor: "#fafaf8",
     textColor: "#0a0a0a",
@@ -434,7 +466,7 @@ const TEMPLATE_STYLES = {
   },
   "lemon": {
     family: "swiss",
-    fontFamily: "PingFang SC",
+    fontFamily: "Source Han Serif CN",
     fontWeight: "300",
     backgroundColor: "#fafaf8",
     textColor: "#0a0a0a",
@@ -450,7 +482,7 @@ const TEMPLATE_STYLES = {
   },
   "safety-orange": {
     family: "swiss",
-    fontFamily: "PingFang SC",
+    fontFamily: "Source Han Serif CN",
     fontWeight: "300",
     backgroundColor: "#fafaf8",
     textColor: "#0a0a0a",
@@ -463,17 +495,154 @@ const TEMPLATE_STYLES = {
     mediaY: "37",
     mediaHeight: "56",
     outlineColor: "#fafaf8"
+  },
+  "top-dialogue": {
+    family: "classic",
+    fullBleed: true,
+    fontFamily: "Source Han Serif CN",
+    fontWeight: "900",
+    titleAlign: "center",
+    backgroundColor: "#4b382c",
+    textColor: "#f6d547",
+    markerColor: "#f7f0df",
+    markerTextColor: "#ffffff",
+    markerStyle: "underline",
+    markerHeight: "48",
+    titleScale: "100",
+    titleY: "9",
+    titleBackdropColor: "#000000",
+    titleBackdropOpacity: "38",
+    titleBackdropHeight: "190",
+    titleBackdropFeather: "28",
+    mediaY: "0",
+    mediaHeight: "100",
+    outlineColor: "#f7f0df"
   }
 };
 
+function hasControl(element, ids) {
+  return ids.some((id) => element.id === id || Boolean(element.querySelector?.(`#${id}`)));
+}
+
+function createInspectorGroup(panel, tabName, label, icon) {
+  const group = document.createElement("section");
+  group.className = "subtab-panel inspector-card";
+  group.id = `${panel}-${tabName}Panel`;
+  group.dataset.subpanel = tabName;
+  return group;
+}
+
+function organizeInspectorControls() {
+  const configs = {
+    person: {
+      tabs: [
+        ["cutout", "抠图描边", "scan-line"],
+        ["position", "人物位置", "move"],
+        ["filter", "人物滤镜", "wand-sparkles"]
+      ],
+      classify(element) {
+        if (hasControl(element, ["personPresets", "personScale", "personX", "personY"])) return "position";
+        if (hasControl(element, ["resetPersonFilter", "personFilterPreset", "skinSmooth", "skinWhite", "personHighlight", "personShadow", "personBrightness", "personContrast", "personSaturation", "personTemperature", "personSharpen"])) return "filter";
+        return "cutout";
+      }
+    },
+    title: {
+      tabs: [
+        ["text", "文字排版", "type"],
+        ["shadow", "文字阴影", "sun-medium"],
+        ["backdrop", "标题底色", "panel-top"],
+        ["brush", "笔刷样式", "paintbrush"]
+      ],
+      classify(element) {
+        if (hasControl(element, ["textShadowEnabled", "textShadowColor", "textShadowOpacity", "textShadowDistance", "textShadowAngle", "textShadowBlur"])) return "shadow";
+        if (hasControl(element, ["titleBackdropColor", "titleBackdropOpacity", "titleBackdropHeight", "titleBackdropFeather"])) return "backdrop";
+        if (hasControl(element, ["markerColor", "markerStyle", "markerHeight", "brushX", "brushY"])) return "brush";
+        return "text";
+      }
+    },
+    background: {
+      tabs: [
+        ["layout", "图片排版", "image"],
+        ["filter", "背景滤镜", "sliders-horizontal"]
+      ],
+      classify(element) {
+        if (hasControl(element, ["resetBackgroundFilter", "backgroundFilterPreset", "brightness", "backgroundContrast", "saturation", "backgroundHighlight", "backgroundShadow", "backgroundTemperature", "backgroundBlur", "vignette"])) return "filter";
+        return "layout";
+      }
+    }
+  };
+
+  Object.entries(configs).forEach(([panelName, config]) => {
+    const panel = $(`.right-tab-panel[data-right-panel="${panelName}"]`);
+    if (!panel || panel.dataset.organized === "true") return;
+    const heading = panel.querySelector(":scope > .section-title");
+    const tabList = document.createElement("div");
+    tabList.className = "subtabs";
+    tabList.dataset.subtabGroup = panelName;
+    tabList.setAttribute("role", "tablist");
+    tabList.setAttribute("aria-label", `${heading?.querySelector("h2")?.textContent || panelName}子分类`);
+
+    const groups = {};
+    config.tabs.forEach(([tabName, label, icon], index) => {
+      const button = document.createElement("button");
+      button.className = `subtab${index === 0 ? " is-active" : ""}`;
+      button.dataset.subtab = tabName;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", String(index === 0));
+      button.innerHTML = `<i data-lucide="${icon}"></i><span>${label}</span>`;
+      tabList.append(button);
+      groups[tabName] = createInspectorGroup(panelName, tabName);
+      groups[tabName].hidden = index !== 0;
+    });
+
+    panel.append(tabList);
+    Object.values(groups).forEach((group) => panel.append(group));
+    [...panel.children].forEach((element) => {
+      if (element === heading || element === tabList || element.classList.contains("subtab-panel")) return;
+      if (element.classList.contains("field-row") && element.querySelector("#textColor") && element.querySelector("#markerColor")) {
+        [...element.children].forEach((field) => {
+          groups[config.classify(field)].append(field);
+        });
+        element.remove();
+        return;
+      }
+      groups[config.classify(element)].append(element);
+    });
+    panel.dataset.organized = "true";
+  });
+}
+
+function bindNestedTabs() {
+  $$(".subtabs").forEach((tabList) => {
+    tabList.querySelectorAll(".subtab").forEach((button) => {
+      button.addEventListener("click", () => {
+        const groupName = tabList.dataset.subtabGroup;
+        const tabName = button.dataset.subtab;
+        tabList.querySelectorAll(".subtab").forEach((item) => {
+          const active = item === button;
+          item.classList.toggle("is-active", active);
+          item.setAttribute("aria-selected", String(active));
+        });
+        $$(`[data-right-panel="${groupName}"] > .subtab-panel`).forEach((panel) => {
+          panel.hidden = panel.dataset.subpanel !== tabName;
+        });
+      });
+    });
+  });
+}
+
 function init() {
   loadLucideIcons().catch((error) => console.warn("Icons could not be loaded.", error));
+  organizeInspectorControls();
+  bindNestedTabs();
   bindTheme();
   bindUploads();
   bindControls();
   bindTemplatePresets();
   bindTemplatePager();
   bindRightTabs();
+  bindAdjustmentMode();
+  bindTitleAlignment();
   bindCanvasTools();
   bindPhotoGestures();
   bindSelectionHandles();
@@ -1031,6 +1200,7 @@ function bindControls() {
   formIds.forEach((id) => {
     const input = document.getElementById(id);
     input.addEventListener("input", () => {
+      if (input.type === "checkbox") input.value = String(input.checked);
       if (id === "personFilterPreset") {
         applyPersonFilterPreset(input.value);
         return;
@@ -1155,6 +1325,94 @@ function activateRightTab(tabName) {
   const button = $(`.right-tab[data-right-tab="${tabName}"]`);
   if (!button || button.classList.contains("is-active")) return;
   button.click();
+}
+
+function bindAdjustmentMode() {
+  $$("#adjustmentMode button").forEach((button) => {
+    button.addEventListener("click", () => setAdjustmentMode(button.dataset.adjustmentMode));
+  });
+}
+
+function getAdjustmentValues() {
+  const values = {};
+  RATIO_ADJUSTMENT_IDS.forEach((id) => {
+    values[id] = document.getElementById(id).value;
+  });
+  return values;
+}
+
+function setAdjustmentValues(values, syncControls = true) {
+  Object.entries(values || {}).forEach(([id, value]) => {
+    const input = document.getElementById(id);
+    if (input) input.value = value;
+  });
+  if (syncControls) syncAllOutputs();
+}
+
+function setAdjustmentMode(mode) {
+  const nextMode = mode === "independent" ? "independent" : "sync";
+  if (nextMode === state.adjustmentMode) return;
+
+  if (nextMode === "independent") {
+    const baseline = getAdjustmentValues();
+    state.ratioAdjustments = Object.fromEntries(
+      Object.keys(RATIOS).map((id) => [id, { ...baseline }])
+    );
+  } else {
+    state.ratioAdjustments = {};
+  }
+  state.adjustmentMode = nextMode;
+  updateAdjustmentModeUI();
+  saveSettings();
+  queueRender();
+  showToast(nextMode === "independent" ? "已切换为单独调整" : "已切换为一键适配");
+}
+
+function updateAdjustmentModeUI() {
+  $$("#adjustmentMode button").forEach((button) => {
+    const active = button.dataset.adjustmentMode === state.adjustmentMode;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function saveRatioAdjustments() {
+  if (state.adjustmentMode !== "independent") return;
+  state.ratioAdjustments[state.activeRatio] = getAdjustmentValues();
+}
+
+function loadRatioAdjustments(id) {
+  if (state.adjustmentMode !== "independent") return;
+  const values = state.ratioAdjustments[id];
+  if (values) setAdjustmentValues(values);
+}
+
+function withRatioAdjustments(id, callback) {
+  if (state.adjustmentMode !== "independent" || !state.ratioAdjustments[id]) {
+    callback();
+    return;
+  }
+  const current = getAdjustmentValues();
+  setAdjustmentValues(state.ratioAdjustments[id], false);
+  try {
+    callback();
+  } finally {
+    setAdjustmentValues(current, false);
+    state.personFiltered = null;
+    state.personFilterDirty = true;
+    schedulePersonFilter(0);
+  }
+}
+
+function bindTitleAlignment() {
+  $$("#titleAlignment button").forEach((button) => {
+    button.addEventListener("click", () => {
+      $("#titleAlign").value = button.dataset.titleAlign;
+      syncOutput("titleAlign");
+      saveSettings();
+      queueRender();
+    });
+  });
 }
 
 function applyBackgroundFilterPreset(presetName) {
@@ -1563,6 +1821,7 @@ function bindCanvasTextEditor() {
   });
   editor.addEventListener("blur", () => {
     editor.hidden = true;
+    state.editingTitleInputId = null;
     queueRender();
     scheduleHistoryCommit(80);
   });
@@ -1578,6 +1837,7 @@ function openCanvasTextEditor(hit) {
   editor.dataset.inputId = hit.inputId;
   editor.value = input.value;
   state.textEditorOriginal = input.value;
+  state.editingTitleInputId = hit.inputId;
   editor.hidden = false;
   editor.style.left = `${canvasRect.left - shellRect.left + hit.x * scaleX - 4}px`;
   editor.style.top = `${canvasRect.top - shellRect.top + hit.y * scaleY - 5}px`;
@@ -1585,7 +1845,8 @@ function openCanvasTextEditor(hit) {
   editor.style.height = `${Math.max(48, hit.height * scaleY + 10)}px`;
   editor.style.fontFamily = `"${$("#fontFamily").value}", serif`;
   editor.style.fontWeight = $("#fontWeight").value;
-  editor.style.fontSize = `${Math.max(16, hit.height * scaleY * 0.72)}px`;
+  editor.style.fontSize = `${Math.max(16, hit.height / 1.08 * scaleY)}px`;
+  editor.style.lineHeight = "1.08";
   editor.style.color = hit.inputId === "line2Input"
     ? (TEMPLATE_STYLES[state.template]?.markerTextColor || $("#textColor").value)
     : $("#textColor").value;
@@ -1606,6 +1867,8 @@ function applyTemplate(templateName) {
     const input = document.getElementById(id);
     if (input) input.value = value;
   });
+  $("#titleAlign").value = template.titleAlign || "auto";
+  updateTemplateDependentControls();
 
   $$(".template-card").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.template === templateName);
@@ -1615,6 +1878,21 @@ function applyTemplate(templateName) {
   queueRender();
   const templateLabel = $(`[data-template="${templateName}"] strong`)?.textContent || "新模板";
   showToast(`已切换到${templateLabel}`);
+}
+
+function updateTemplateDependentControls() {
+  const backdropControls = $("#titleBackdropControls");
+  const backdropPanel = $("#title-backdropPanel");
+  const backdropTab = $('.subtabs[data-subtab-group="title"] [data-subtab="backdrop"]');
+  const visible = state.template === "top-dialogue";
+  if (backdropControls) backdropControls.hidden = !visible;
+  if (backdropPanel) backdropPanel.hidden = !visible;
+  if (backdropTab) {
+    backdropTab.hidden = !visible;
+    if (!visible && backdropTab.classList.contains("is-active")) {
+      $('.subtabs[data-subtab-group="title"] [data-subtab="text"]')?.click();
+    }
+  }
 }
 
 function bindCanvasTools() {
@@ -1689,6 +1967,8 @@ function createHistorySnapshot() {
     activeRatio: state.activeRatio,
     template: state.template,
     layoutLocked: state.layoutLocked,
+    adjustmentMode: state.adjustmentMode,
+    ratioAdjustments: structuredClone(state.ratioAdjustments),
     zoom: state.zoom,
     sceneImage: state.sceneImage,
     personImage: state.personImage,
@@ -1706,6 +1986,8 @@ function snapshotSignature(snapshot) {
     activeRatio: snapshot.activeRatio,
     template: snapshot.template,
     layoutLocked: snapshot.layoutLocked,
+    adjustmentMode: snapshot.adjustmentMode,
+    ratioAdjustments: snapshot.ratioAdjustments,
     zoom: snapshot.zoom,
     sceneImage: getAssetId(snapshot.sceneImage),
     personImage: getAssetId(snapshot.personImage),
@@ -1735,6 +2017,8 @@ function restoreHistorySnapshot(snapshot) {
   restoringHistory = true;
   state.template = snapshot.template;
   state.layoutLocked = snapshot.layoutLocked;
+  state.adjustmentMode = snapshot.adjustmentMode || "sync";
+  state.ratioAdjustments = snapshot.ratioAdjustments || {};
   state.sceneImage = snapshot.sceneImage;
   state.personImage = snapshot.personImage;
   state.personCutout = snapshot.personCutout;
@@ -1753,6 +2037,7 @@ function restoreHistorySnapshot(snapshot) {
   });
   showTemplatePageForSelection();
   applyLayoutLock();
+  updateAdjustmentModeUI();
   syncAllOutputs();
   if (state.personCutout) schedulePersonFilter(0);
   queueRender();
@@ -1786,6 +2071,7 @@ function setZoom(value) {
 
 function selectRatio(id) {
   if (!RATIOS[id]) return;
+  loadRatioAdjustments(id);
   state.activeRatio = id;
   $$(".ratio-tab").forEach((button) => {
     const active = button.dataset.ratio === id;
@@ -1900,7 +2186,10 @@ function drawTemplateMetadata(ctx, width, height) {
 }
 
 function drawMedia(ctx, ratio) {
-  const { x, y, width, height } = getMediaRect(ratio);
+  const fullBleed = TEMPLATE_STYLES[state.template]?.fullBleed === true;
+  const { x, y, width, height } = fullBleed
+    ? { x: 0, y: 0, width: ratio.width, height: ratio.height }
+    : getMediaRect(ratio);
 
   ctx.save();
   ctx.rect(x, y, width, height);
@@ -1999,6 +2288,9 @@ function drawVignette(ctx, x, y, width, height) {
 }
 
 function getMediaRect(ratio) {
+  if (TEMPLATE_STYLES[state.template]?.fullBleed === true) {
+    return { x: 0, y: 0, width: ratio.width, height: ratio.height };
+  }
   const { width, height, layout } = ratio;
   const inset = width * layout.mediaInset;
   return {
@@ -2063,8 +2355,11 @@ function drawTitle(ctx, ratio) {
   const baseSize = Math.min(width * 0.125, height * 0.12) * titleScale;
 
   ctx.save();
-  const centered = layout.titleAlign === "center";
-  ctx.textAlign = centered ? "center" : "left";
+  const alignMode = $("#titleAlign").value || "auto";
+  const effectiveAlign = alignMode === "auto" ? (layout.titleAlign || "left") : alignMode;
+  const centered = effectiveAlign === "center";
+  const rightAligned = effectiveAlign === "right";
+  ctx.textAlign = centered ? "center" : rightAligned ? "right" : "left";
   ctx.textBaseline = "top";
   let firstSize = fitFont(ctx, line1, fontFamily, fontWeight, baseSize, maxWidth);
   let secondSize = line2 ? fitFont(ctx, line2, fontFamily, fontWeight, baseSize, maxWidth) : firstSize;
@@ -2073,21 +2368,27 @@ function drawTitle(ctx, ratio) {
   const mediaGap = Math.max(height * 0.018, 18);
   const availableHeight = Math.max(firstSize * 0.75, mediaTop - titleY - mediaGap);
   const naturalHeight = firstSize + gap + (line2 ? secondSize : 0);
-  if (naturalHeight > availableHeight) {
+  const fullBleedTitle = TEMPLATE_STYLES[state.template]?.fullBleed === true;
+  if (!fullBleedTitle && naturalHeight > availableHeight) {
     const fitScale = Math.max(0.52, availableHeight / naturalHeight);
     firstSize *= fitScale;
     secondSize *= fitScale;
     gap *= fitScale;
   }
   const totalHeight = firstSize + gap + (line2 ? secondSize : 0);
-  titleY = Math.max(height * 0.035, Math.min(titleY, mediaTop - totalHeight - mediaGap));
-  const firstX = centered ? width / 2 : width * (1 - layout.titleWidth) / 2;
-  const secondX = centered ? width / 2 : firstX;
+  titleY = fullBleedTitle
+    ? clamp(titleY, height * 0.035, height * 0.35)
+    : Math.max(height * 0.035, Math.min(titleY, mediaTop - totalHeight - mediaGap));
   const firstWidth = measureTextWidth(ctx, line1, fontFamily, fontWeight, firstSize);
   const secondWidth = line2 ? measureTextWidth(ctx, line2, fontFamily, fontWeight, secondSize) : 0;
+  const contentLeft = width * (1 - layout.titleWidth) / 2;
+  const contentRight = contentLeft + maxWidth;
+  const anchorX = centered ? width / 2 : rightAligned ? contentRight : contentLeft;
+  const firstX = centered ? anchorX - firstWidth / 2 : rightAligned ? anchorX - firstWidth : anchorX;
+  const secondX = centered ? anchorX - secondWidth / 2 : rightAligned ? anchorX - secondWidth : anchorX;
   state.titleHitAreas = [{
     inputId: "line1Input",
-    x: centered ? firstX - firstWidth / 2 : firstX,
+    x: firstX,
     y: titleY,
     width: firstWidth,
     height: firstSize * 1.08
@@ -2095,34 +2396,79 @@ function drawTitle(ctx, ratio) {
   if (line2) {
     state.titleHitAreas.push({
       inputId: "line2Input",
-      x: centered ? secondX - secondWidth / 2 : secondX,
+      x: secondX,
       y: titleY + firstSize + gap,
       width: secondWidth,
       height: secondSize * 1.08
     });
   }
 
+  if (fullBleedTitle) {
+    const backdropHeight = Number($("#titleBackdropHeight").value) * width / 1080;
+    const backdropY = 0;
+    drawTitleBackdrop(ctx, 0, backdropY, width, backdropHeight);
+  }
+
   if (line2) {
     drawMarker(
       ctx,
-      centered ? secondX - measureTextWidth(ctx, line2, fontFamily, fontWeight, secondSize) / 2 : secondX,
+      secondX,
       titleY + firstSize + gap,
-      measureTextWidth(ctx, line2, fontFamily, fontWeight, secondSize),
+      secondWidth,
       secondSize,
       width
     );
   }
 
-  ctx.fillStyle = $("#textColor").value;
-  ctx.font = `${fontWeight} ${firstSize}px "${fontFamily}", serif`;
-  ctx.fillText(line1, firstX, titleY);
+  applyTextShadow(ctx);
+  const hideEditedLine = ctx.canvas === canvas;
+  if (!hideEditedLine || state.editingTitleInputId !== "line1Input") {
+    ctx.fillStyle = $("#textColor").value;
+    ctx.font = `${fontWeight} ${firstSize}px "${fontFamily}", serif`;
+    ctx.fillText(line1, anchorX, titleY);
+  }
 
-  if (line2) {
+  if (line2 && (!hideEditedLine || state.editingTitleInputId !== "line2Input")) {
     ctx.fillStyle = TEMPLATE_STYLES[state.template]?.markerTextColor || $("#textColor").value;
     ctx.font = `${fontWeight} ${secondSize}px "${fontFamily}", serif`;
-    ctx.fillText(line2, secondX, titleY + firstSize + gap);
+    ctx.fillText(line2, anchorX, titleY + firstSize + gap);
   }
+  clearTextShadow(ctx);
   ctx.restore();
+}
+
+function drawTitleBackdrop(ctx, x, y, width, height) {
+  const [red, green, blue] = hexToRgb($("#titleBackdropColor").value);
+  const opacity = clamp(Number($("#titleBackdropOpacity").value) / 100, 0, 1);
+  const feather = clamp(Number($("#titleBackdropFeather").value) / 100, 0, 1);
+  const fadeStart = clamp(0.88 - feather * 0.72, 0.12, 0.88);
+  const gradient = ctx.createLinearGradient(x, y, x, y + height);
+  gradient.addColorStop(0, `rgba(${red}, ${green}, ${blue}, ${opacity})`);
+  gradient.addColorStop(fadeStart, `rgba(${red}, ${green}, ${blue}, ${opacity * 0.82})`);
+  gradient.addColorStop(1, `rgba(${red}, ${green}, ${blue}, 0)`);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(x, y, width, height);
+}
+
+function applyTextShadow(ctx) {
+  if ($("#textShadowEnabled").value !== "true") return;
+  const [red, green, blue] = hexToRgb($("#textShadowColor").value);
+  const opacity = clamp(Number($("#textShadowOpacity").value) / 100, 0, 1);
+  const scale = ctx.canvas.width / 1080;
+  const distance = clamp(Number($("#textShadowDistance").value), 0, 60) * scale;
+  const blur = clamp(Number($("#textShadowBlur").value), 0, 40) * scale;
+  const angle = (Number($("#textShadowAngle").value) - 90) * Math.PI / 180;
+  ctx.shadowColor = `rgba(${red}, ${green}, ${blue}, ${opacity})`;
+  ctx.shadowOffsetX = Math.cos(angle) * distance;
+  ctx.shadowOffsetY = Math.sin(angle) * distance;
+  ctx.shadowBlur = blur;
+}
+
+function clearTextShadow(ctx) {
+  ctx.shadowColor = "transparent";
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.shadowBlur = 0;
 }
 
 function fitFont(ctx, text, family, weight, initialSize, maxWidth) {
@@ -2611,7 +2957,7 @@ function drawPerson(ctx, ratio) {
   ctx.clip();
 
   if (!state.personCutout || !state.personBounds) {
-    drawPersonPlaceholder(ctx, ratio);
+    if (ctx.canvas === canvas) drawPersonPlaceholder(ctx, ratio);
     ctx.restore();
     return;
   }
@@ -2627,7 +2973,9 @@ function drawPerson(ctx, ratio) {
   const outlineColor = $("#outlineColor").value;
   const outlineStyle = $("#outlineStyle").value;
   const source = state.personCutout;
-  const filteredSource = state.personFiltered || source;
+  const filteredSource = ctx.canvas === canvas
+    ? (state.personFiltered || source)
+    : applyGPUPixelPersonFilter(source);
   const drawX = -targetWidth / 2;
   const drawY = -targetHeight;
   state.personDrawTransform = {
@@ -2685,6 +3033,23 @@ function roundedRect(ctx, x, y, width, height, radius) {
 
 function syncOutput(id) {
   const input = document.getElementById(id);
+  if (id === "titleAlign") {
+    $$("#titleAlignment button").forEach((button) => {
+      const active = button.dataset.titleAlign === input.value;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    return;
+  }
+  if (id === "textShadowEnabled") {
+    const enabled = input.value === "true";
+    input.checked = enabled;
+    $("#textShadowControls").classList.toggle("is-disabled", !enabled);
+    $$("#textShadowControls input").forEach((control) => {
+      control.disabled = !enabled;
+    });
+    return;
+  }
   const valueMap = {
     outlineWidth: `${input.value} px`,
     edgePrecision: Number(input.value) > 74 ? "精确" : Number(input.value) > 42 ? "均衡" : "宽松",
@@ -2696,6 +3061,13 @@ function syncOutput(id) {
     markerHeight: `${input.value}%`,
     brushX: `${input.value} px`,
     brushY: `${input.value} px`,
+    textShadowOpacity: `${input.value}%`,
+    textShadowDistance: `${input.value} px`,
+    textShadowAngle: `${input.value}°`,
+    textShadowBlur: `${input.value} px`,
+    titleBackdropOpacity: `${input.value}%`,
+    titleBackdropHeight: `${input.value} px`,
+    titleBackdropFeather: `${input.value}%`,
     mediaHeight: `${input.value}%`,
     mediaY: `${input.value}%`,
     brightness: `${cappedPercent(input.value)}%`,
@@ -2732,6 +3104,13 @@ function syncOutput(id) {
     markerHeight: "markerHeightValue",
     brushX: "brushXValue",
     brushY: "brushYValue",
+    textShadowOpacity: "textShadowOpacityValue",
+    textShadowDistance: "textShadowDistanceValue",
+    textShadowAngle: "textShadowAngleValue",
+    textShadowBlur: "textShadowBlurValue",
+    titleBackdropOpacity: "titleBackdropOpacityValue",
+    titleBackdropHeight: "titleBackdropHeightValue",
+    titleBackdropFeather: "titleBackdropFeatherValue",
     mediaHeight: "mediaHeightValue",
     mediaY: "mediaYValue",
     brightness: "brightnessValue",
@@ -2763,7 +3142,9 @@ function syncOutput(id) {
     backgroundColor: "backgroundHex",
     outlineColor: "outlineHex",
     textColor: "textHex",
-    markerColor: "markerHex"
+    markerColor: "markerHex",
+    textShadowColor: "textShadowHex",
+    titleBackdropColor: "titleBackdropHex"
   };
   if (hexOutputs[id]) document.getElementById(hexOutputs[id]).textContent = input.value.toUpperCase();
 
@@ -2787,9 +3168,12 @@ function syncAllOutputs() {
 }
 
 function saveSettings() {
+  saveRatioAdjustments();
   const data = {
     __template: state.template,
-    __layoutLocked: state.layoutLocked
+    __layoutLocked: state.layoutLocked,
+    __adjustmentMode: state.adjustmentMode,
+    __ratioAdjustments: state.ratioAdjustments
   };
   formIds.forEach((id) => {
     data[id] = document.getElementById(id).value;
@@ -2805,6 +3189,8 @@ function loadSettings() {
     const saved = JSON.parse(localStorage.getItem("cover-studio-settings-v2") || "{}");
     state.template = TEMPLATE_STYLES[saved.__template] ? saved.__template : "classic";
     state.layoutLocked = saved.__layoutLocked !== false;
+    state.adjustmentMode = saved.__adjustmentMode === "independent" ? "independent" : "sync";
+    state.ratioAdjustments = saved.__ratioAdjustments || {};
     if (saved.markerHeight === "82" && saved.brushY === "0") {
       saved.markerHeight = "70";
       saved.brushY = "25";
@@ -2813,10 +3199,13 @@ function loadSettings() {
     formIds.forEach((id) => {
       if (saved[id] !== undefined) document.getElementById(id).value = saved[id];
     });
+    loadRatioAdjustments(state.activeRatio);
+    updateAdjustmentModeUI();
     $$(".template-card").forEach((button) => {
       button.classList.toggle("is-active", button.dataset.template === state.template);
     });
     showTemplatePageForSelection();
+    updateTemplateDependentControls();
   } catch (error) {
     console.warn("Settings could not be restored.", error);
   }
@@ -2825,6 +3214,8 @@ function loadSettings() {
 function resetSettings() {
   state.template = "classic";
   state.layoutLocked = true;
+  state.adjustmentMode = "sync";
+  state.ratioAdjustments = {};
   templatePage = 0;
   formIds.forEach((id) => {
     document.getElementById(id).value = defaults[id];
@@ -2846,6 +3237,8 @@ function resetSettings() {
   applyLayoutLock();
   $$("#personPresets button").forEach((button, index) => button.classList.toggle("is-active", index === 0));
   syncAllOutputs();
+  updateTemplateDependentControls();
+  updateAdjustmentModeUI();
   saveSettings();
   queueRender();
   showToast("设置已重置");
@@ -2957,8 +3350,9 @@ function getChineseFontLabel(family, fontData = null) {
 
 async function exportCurrent() {
   const ratio = RATIOS[state.activeRatio];
-  render();
-  const blob = await canvasToBlob(canvas);
+  const exportCanvas = document.createElement("canvas");
+  withRatioAdjustments(state.activeRatio, () => render(exportCanvas, state.activeRatio));
+  const blob = await canvasToBlob(exportCanvas);
   downloadBlob(blob, `cover-${ratio.label.replace(":", "x")}-${ratio.width}x${ratio.height}.png`);
   showToast("当前封面已导出");
 }
@@ -2981,7 +3375,7 @@ async function exportAll() {
       await nextFrame();
 
       const exportCanvas = document.createElement("canvas");
-      render(exportCanvas, id);
+      withRatioAdjustments(id, () => render(exportCanvas, id));
       const blob = await canvasToBlob(exportCanvas);
       entries.push({
         name: `cover-${ratio.label.replace(":", "x")}-${ratio.width}x${ratio.height}.png`,

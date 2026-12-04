@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>cover-studio - 多比例封面编辑器</title>
   <link rel="stylesheet" href="./styles.css">
-  <script defer src="./app.js?v=4b07138-github-link"></script>
+  <script defer src="./app.js?v=4b07138-inspector-subtabs-fix"></script>
 </head>
 <body>
   <div class="ambient-grid" aria-hidden="true"></div>
@@ -154,6 +154,20 @@
     </aside>
 
     <section class="canvas-column">
+      <div class="adjustment-mode glass">
+        <div class="mode-copy">
+          <span class="eyebrow">ADJUSTMENT SCOPE</span>
+          <strong>封面适配范围</strong>
+        </div>
+        <div class="segmented mode-switch" id="adjustmentMode" role="group" aria-label="封面适配范围">
+          <button class="is-active" data-adjustment-mode="sync" aria-pressed="true">
+            <i data-lucide="sparkles"></i><span>一键适配</span>
+          </button>
+          <button data-adjustment-mode="independent" aria-pressed="false">
+            <i data-lucide="sliders-horizontal"></i><span>单独调整</span>
+          </button>
+        </div>
+      </div>
       <div class="ratio-bar glass" role="tablist" aria-label="封面比例">
         <button class="ratio-tab is-active" data-ratio="portrait-3-4" role="tab" aria-selected="true">
           <span class="ratio-shape shape-3-4"></span>
@@ -266,6 +280,14 @@
             <span class="template-preview template-swatch preview-classic"></span>
             <span><strong>经典拼贴</strong><small>贴纸人物</small></span>
           </button>
+          <button class="template-card" data-template="top-dialogue">
+            <span class="template-preview template-swatch" style="--tpl-paper:#4b382c;--tpl-accent:#f6d547"></span>
+            <span><strong>顶部对谈</strong><small>双行标题</small></span>
+          </button>
+          <button class="template-card" data-template="dune">
+            <span class="template-preview template-swatch" style="--tpl-paper:#f0e6d2;--tpl-accent:#8f7650"></span>
+            <span><strong>沙丘画册</strong><small>克制审美</small></span>
+          </button>
           <button class="template-card" data-template="ink-classic">
             <span class="template-preview template-swatch" style="--tpl-paper:#f1efea;--tpl-accent:#111111"></span>
             <span><strong>墨色杂志</strong><small>纸张与刊号</small></span>
@@ -281,10 +303,6 @@
           <button class="template-card" data-template="kraft-paper">
             <span class="template-preview template-swatch" style="--tpl-paper:#eedfc7;--tpl-accent:#9b5a2e"></span>
             <span><strong>牛皮档案</strong><small>手作记录</small></span>
-          </button>
-          <button class="template-card" data-template="dune">
-            <span class="template-preview template-swatch" style="--tpl-paper:#f0e6d2;--tpl-accent:#8f7650"></span>
-            <span><strong>沙丘画册</strong><small>克制审美</small></span>
           </button>
           <button class="template-card" data-template="midnight-ink">
             <span class="template-preview template-swatch" style="--tpl-paper:#0e0d0c;--tpl-accent:#d4a04a"></span>
@@ -319,7 +337,7 @@
           <i data-lucide="scan-face"></i><span>人物调节</span>
         </button>
         <button class="right-tab" data-right-tab="title" role="tab" aria-selected="false">
-          <i data-lucide="type"></i><span>标题与笔刷</span>
+          <i data-lucide="type"></i><span>文字调节</span>
         </button>
         <button class="right-tab" data-right-tab="background" role="tab" aria-selected="false">
           <i data-lucide="sliders-horizontal"></i><span>背景调节</span>
@@ -466,7 +484,7 @@
       </section>
 
       <section class="control-section right-tab-panel" data-right-panel="title" hidden>
-        <div class="section-title"><h2>标题与笔刷</h2></div>
+        <div class="section-title"><h2>文字调节</h2></div>
         <div class="field-row">
           <label class="field">
             <span>文字颜色</span>
@@ -481,6 +499,75 @@
               <input id="markerColor" type="color" value="#ffc94d">
               <output id="markerHex">#FFC94D</output>
             </span>
+          </label>
+        </div>
+        <div class="field">
+          <span>标题对齐</span>
+          <div class="segmented" id="titleAlignment" role="group" aria-label="标题对齐">
+            <button data-title-align="auto" class="is-active" aria-label="自动对齐" title="自动对齐" aria-pressed="true"><i data-lucide="layout-template"></i></button>
+            <button data-title-align="left" aria-label="左对齐" title="左对齐" aria-pressed="false"><i data-lucide="align-left"></i></button>
+            <button data-title-align="center" aria-label="居中对齐" title="居中对齐" aria-pressed="false"><i data-lucide="align-center"></i></button>
+            <button data-title-align="right" aria-label="右对齐" title="右对齐" aria-pressed="false"><i data-lucide="align-right"></i></button>
+          </div>
+          <input id="titleAlign" type="hidden" value="auto">
+        </div>
+        <div class="filter-block">
+          <div class="section-title filter-subtitle">
+            <h3>文字阴影</h3>
+            <label class="switch-control">
+              <span>启用</span>
+              <input id="textShadowEnabled" type="checkbox" value="false">
+            </label>
+          </div>
+          <div class="text-shadow-controls is-disabled" id="textShadowControls">
+            <label class="field">
+              <span>阴影颜色</span>
+              <span class="color-input-wrap">
+                <input id="textShadowColor" type="color" value="#000000" disabled>
+                <output id="textShadowHex">#000000</output>
+              </span>
+            </label>
+            <label class="slider-field">
+              <span><span>不透明度</span><output id="textShadowOpacityValue">35%</output></span>
+              <input id="textShadowOpacity" type="range" min="0" max="100" value="35" disabled>
+            </label>
+            <label class="slider-field">
+              <span><span>距离</span><output id="textShadowDistanceValue">8 px</output></span>
+              <input id="textShadowDistance" type="range" min="0" max="60" value="8" disabled>
+            </label>
+            <label class="slider-field">
+              <span><span>角度</span><output id="textShadowAngleValue">135°</output></span>
+              <input id="textShadowAngle" type="range" min="0" max="360" value="135" disabled>
+            </label>
+            <label class="slider-field">
+              <span><span>羽化</span><output id="textShadowBlurValue">6 px</output></span>
+              <input id="textShadowBlur" type="range" min="0" max="40" value="6" disabled>
+            </label>
+          </div>
+        </div>
+        <div class="filter-block" id="titleBackdropControls" hidden>
+          <div class="section-title filter-subtitle">
+            <h3>标题底色</h3>
+            <span class="section-note">仅顶部对谈</span>
+          </div>
+          <label class="field">
+            <span>背景颜色</span>
+            <span class="color-input-wrap">
+              <input id="titleBackdropColor" type="color" value="#000000">
+              <output id="titleBackdropHex">#000000</output>
+            </span>
+          </label>
+          <label class="slider-field">
+            <span><span>不透明度</span><output id="titleBackdropOpacityValue">38%</output></span>
+            <input id="titleBackdropOpacity" type="range" min="0" max="100" value="38">
+          </label>
+          <label class="slider-field">
+            <span><span>高度</span><output id="titleBackdropHeightValue">190 px</output></span>
+              <input id="titleBackdropHeight" type="range" min="60" max="900" value="190">
+          </label>
+          <label class="slider-field">
+            <span><span>羽化度</span><output id="titleBackdropFeatherValue">28%</output></span>
+            <input id="titleBackdropFeather" type="range" min="0" max="100" value="28">
           </label>
         </div>
         <label class="field">

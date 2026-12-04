@@ -1,6 +1,7 @@
 # cover-studio
 
 一个纯静态的多比例视频封面编辑器，适合一键适配导出小红书、抖音、b站、等平台封面图，减少多次排版的麻烦，按需上传场景图和人物图，自动人物抠图并导出七种画幅。
+<img width="1506" height="746" alt="Snapzy_2026-12-04_18-36-18_437" src="https://github.com/user-attachments/assets/96323b8b-a131-4538-b428-7de9d8e4f559" />
 
 ## 功能
 

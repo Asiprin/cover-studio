@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>cover-studio - 多比例封面编辑器</title>
-  <link rel="stylesheet" href="./styles.css">
-  <script defer src="./app.js?v=4b07138-inspector-subtabs-fix"></script>
+  <link rel="stylesheet" href="./styles.css?v=studio2">
+  <script defer src="./app.js?v=studio2"></script>
 </head>
 <body>
   <div class="ambient-grid" aria-hidden="true"></div>
@@ -36,7 +36,22 @@
           <i data-lucide="moon"></i>
         </button>
       </div>
-    </div>
+<div class="toolbar-group history-actions">          <button class="icon-button" id="undoButton" aria-label="撤销上一步" title="撤销上一步" disabled>
+            <i data-lucide="undo-2"></i>
+          </button>
+          <button class="icon-button" id="redoButton" aria-label="重做下一步" title="重做下一步" disabled>
+            <i data-lucide="redo-2"></i>
+          </button>
+</div>        <div class="toolbar-group">
+          <button class="tool-button" id="downloadCurrentButton">
+            <i data-lucide="download"></i>
+            <span>导出当前 PNG</span>
+          </button>
+          <button class="primary-button" id="exportAllButton">
+            <i data-lucide="package-open"></i>
+            <span>一键导出全部</span>
+          </button>
+        </div>    </div>
   </header>
 
   <main class="workspace">
@@ -155,7 +170,7 @@
 
     <section class="canvas-column">
       <div class="adjustment-mode glass">
-        <div class="mode-copy">
+        <button class="tool-button" id="overview">画幅总览</button><div class="mode-copy" hidden>
           <span class="eyebrow">ADJUSTMENT SCOPE</span>
           <strong>封面适配范围</strong>
         </div>
@@ -228,13 +243,7 @@
 
       <div class="canvas-toolbar glass">
         <div class="toolbar-group">
-          <button class="icon-button" id="undoButton" aria-label="撤销上一步" title="撤销上一步" disabled>
-            <i data-lucide="undo-2"></i>
-          </button>
-          <button class="icon-button" id="redoButton" aria-label="重做下一步" title="重做下一步" disabled>
-            <i data-lucide="redo-2"></i>
-          </button>
-          <span class="toolbar-divider" aria-hidden="true"></span>
+
           <button class="icon-button" id="zoomOutButton" aria-label="缩小预览" title="缩小预览">
             <i data-lucide="minus"></i>
           </button>
@@ -248,16 +257,7 @@
           </button>
         </div>
 
-        <div class="toolbar-group">
-          <button class="tool-button" id="downloadCurrentButton">
-            <i data-lucide="download"></i>
-            <span>导出当前 PNG</span>
-          </button>
-          <button class="primary-button" id="exportAllButton">
-            <i data-lucide="package-open"></i>
-            <span>一键导出全部</span>
-          </button>
-        </div>
+
       </div>
     </section>
 
@@ -273,7 +273,7 @@
       <section class="control-section">
         <div class="section-title">
           <h2>封面模板</h2>
-          <span class="section-note">Guizang Layouts</span>
+          <button class="text-button" id="gallery">预览全部模板 ↗</button>
         </div>
         <div class="template-grid" id="templatePresets" aria-label="封面模板">
           <button class="template-card is-active" data-template="classic">
@@ -714,5 +714,8 @@
       <div class="progress-track"><span id="exportProgressBar"></span></div>
     </div>
   </div>
+<dialog id="picker" aria-labelledby="pickerTitle">
+<header><strong id="pickerTitle"></strong><button class="tool-button" id="closePicker">关闭</button></header>
+<div id="choices"></div></dialog>
 </body>
 </html>

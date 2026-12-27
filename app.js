@@ -631,7 +631,7 @@ function bindNestedTabs() {
   });
 }
 
-function init() {
+async function init() {
   loadLucideIcons().catch((error) => console.warn("Icons could not be loaded.", error));
   organizeInspectorControls();
   bindNestedTabs();
@@ -653,7 +653,9 @@ function init() {
   applyLayoutLock();
   syncAllOutputs();
   render();
-  scheduleHistoryCommit(0);
+  bindStudio();
+  await restoreDraft();
+  commitHistory();
 }
 
 async function loadLucideIcons() {
@@ -728,6 +730,7 @@ function bindDropZone(zone, input, handler) {
 
   input.addEventListener("change", () => {
     const file = input.files[0];
+    input.value = "";
     if (file) handler(file);
   });
 }
@@ -738,7 +741,10 @@ async function handleSceneFile(file) {
     return;
   }
 
-  const image = await loadImageFromFile(file);
+  let image;
+  try { image = await loadImageFromFile(file); }
+  catch { return showToast("图片读取失败，请更换图片"); }
+  assetBlobs.set(image, file);
   state.sceneImage = image;
   $("#sceneFileName").textContent = file.name;
   queueRender();
@@ -746,17 +752,22 @@ async function handleSceneFile(file) {
   showToast("场景图片已载入");
 }
 
+let loadingPerson = false;
 async function handlePersonFile(file) {
+  if (busy()) return showToast("正在处理人物，请稍后再换图");
   if (!file.type.startsWith("image/")) {
     showToast("请选择图片文件");
     return;
   }
 
+  loadingPerson = true;
   setPersonStatus("working", "AI 正在识别人物...");
-  $("#personFileName").textContent = file.name;
+
 
   try {
     const image = await loadImageFromFile(file);
+    assetBlobs.set(image, file);
+    $("#personFileName").textContent = file.name;
     state.personImage = image;
     await recutPerson();
     scheduleHistoryCommit(120);
@@ -765,6 +776,9 @@ async function handlePersonFile(file) {
     console.error(error);
     setPersonStatus("idle", "处理失败，请换一张图片");
     showToast("人物处理失败");
+  } finally {
+    loadingPerson = false;
+    scheduleHistoryCommit(0);
   }
 }
 
@@ -1225,7 +1239,7 @@ function bindControls() {
     input.addEventListener("change", queueRender);
   });
 
-  $("#recutButton").addEventListener("click", recutPerson);
+  $("#recutButton").addEventListener("click", () => { if (!busy()) recutPerson(); });
   $("#resetButton").addEventListener("click", resetSettings);
   $("#resetPersonFilter").addEventListener("click", () => applyPersonFilterPreset("clean"));
   $("#resetBackgroundFilter").addEventListener("click", () => applyBackgroundFilterPreset("clean"));
@@ -1353,6 +1367,8 @@ function setAdjustmentMode(mode) {
   const nextMode = mode === "independent" ? "independent" : "sync";
   if (nextMode === state.adjustmentMode) return;
 
+  if (nextMode === "sync" && !confirm("将当前画幅的设置应用到全部画幅？原有独立调整会被覆盖，可撤销。")) return;
+  commitHistory();
   if (nextMode === "independent") {
     const baseline = getAdjustmentValues();
     state.ratioAdjustments = Object.fromEntries(
@@ -1585,6 +1601,8 @@ function bindPhotoGestures() {
       if (insidePerson) {
         setSelectionTarget("person");
         canvas.setPointerCapture(event.pointerId);
+        commitHistory();
+        state.personCutout = cloneCanvas(state.personCutout);
         state.matteStroke = {
           pointerId: event.pointerId,
           tool: state.matteTool,
@@ -1658,6 +1676,7 @@ function bindPhotoGestures() {
       const personY = $("#personY");
       personX.value = String(Math.round(clamp(state.personDrag.personX + deltaX, Number(personX.min), Number(personX.max))));
       personY.value = String(Math.round(clamp(state.personDrag.personY + deltaY, Number(personY.min), Number(personY.max))));
+      snapPerson(event);
       syncOutput("personX");
       syncOutput("personY");
       queueRender();
@@ -1683,6 +1702,7 @@ function bindPhotoGestures() {
   });
 
   const endDrag = (event) => {
+    $("#canvasShell").classList.remove("guideX", "guideY");
     if (state.matteStroke && state.matteStroke.pointerId === event.pointerId) {
       state.matteStroke = null;
       state.personBounds = findAlphaBounds(state.personCutout);
@@ -1916,6 +1936,7 @@ function bindMatteTools() {
   document.addEventListener("keydown", (event) => {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.target.isContentEditable || $("#picker").open) return;
     if (event.key.toLowerCase() === "b") setMatteTool("brush");
     if (event.key.toLowerCase() === "e") setMatteTool("erase");
     if (event.key.toLowerCase() === "v") setMatteTool("none");
@@ -1964,6 +1985,8 @@ function createHistorySnapshot() {
   });
   return {
     controls,
+    sceneName: $("#sceneFileName").textContent,
+    personName: $("#personFileName").textContent,
     activeRatio: state.activeRatio,
     template: state.template,
     layoutLocked: state.layoutLocked,
@@ -1974,7 +1997,7 @@ function createHistorySnapshot() {
     personImage: state.personImage,
     personCutout: state.personCutout,
     personOriginalCutout: state.personOriginalCutout,
-    personFiltered: state.personFiltered,
+
     personBounds: state.personBounds,
     cutoutMode: state.cutoutMode
   };
@@ -1993,12 +2016,12 @@ function snapshotSignature(snapshot) {
     personImage: getAssetId(snapshot.personImage),
     personCutout: getAssetId(snapshot.personCutout),
     personOriginalCutout: getAssetId(snapshot.personOriginalCutout),
-    personFiltered: getAssetId(snapshot.personFiltered)
+
   });
 }
 
 function commitHistory() {
-  if (restoringHistory) return;
+  if (restoringHistory || booting || busy()) return;
   const snapshot = createHistorySnapshot();
   const signature = snapshotSignature(snapshot);
   if (historyIndex >= 0 && snapshotSignature(historyStack[historyIndex]) === signature) {
@@ -2007,7 +2030,9 @@ function commitHistory() {
   }
   historyStack = historyStack.slice(0, historyIndex + 1);
   historyStack.push(snapshot);
-  if (historyStack.length > 50) historyStack.shift();
+  writeDraft(snapshot);
+  // Keep full-resolution brush history bounded.
+  while (historyStack.length > 1 && (historyStack.length > 50 || historyBytes() > 160 * 1024 ** 2)) historyStack.shift();
   historyIndex = historyStack.length - 1;
   updateHistoryButtons();
 }
@@ -2018,12 +2043,16 @@ function restoreHistorySnapshot(snapshot) {
   state.template = snapshot.template;
   state.layoutLocked = snapshot.layoutLocked;
   state.adjustmentMode = snapshot.adjustmentMode || "sync";
-  state.ratioAdjustments = snapshot.ratioAdjustments || {};
+  state.ratioAdjustments = structuredClone(snapshot.ratioAdjustments || {});
   state.sceneImage = snapshot.sceneImage;
   state.personImage = snapshot.personImage;
   state.personCutout = snapshot.personCutout;
   state.personOriginalCutout = snapshot.personOriginalCutout;
-  state.personFiltered = snapshot.personFiltered;
+  state.personFiltered = null;
+  state.personFilterDirty = true;
+  $("#sceneFileName").textContent = snapshot.sceneName;
+  $("#personFileName").textContent = snapshot.personName;
+  setPersonStatus(state.personCutout ? "ready" : "idle", state.personCutout ? "人物已载入" : "上传人物后自动抠图");
   state.personBounds = snapshot.personBounds;
   state.cutoutMode = snapshot.cutoutMode;
   Object.entries(snapshot.controls).forEach(([id, value]) => {
@@ -2041,17 +2070,23 @@ function restoreHistorySnapshot(snapshot) {
   syncAllOutputs();
   if (state.personCutout) schedulePersonFilter(0);
   queueRender();
+  updateTemplateDependentControls();
   restoringHistory = false;
+  if (!booting) saveSettings();
   updateHistoryButtons();
 }
 
 function undoHistory() {
+  if (busy()) return;
+  commitHistory();
   if (historyIndex <= 0) return;
   historyIndex -= 1;
   restoreHistorySnapshot(historyStack[historyIndex]);
 }
 
 function redoHistory() {
+  if (busy()) return;
+  commitHistory();
   if (historyIndex >= historyStack.length - 1) return;
   historyIndex += 1;
   restoreHistorySnapshot(historyStack[historyIndex]);
@@ -2072,6 +2107,10 @@ function setZoom(value) {
 function selectRatio(id) {
   if (!RATIOS[id]) return;
   loadRatioAdjustments(id);
+  if (state.adjustmentMode === "independent") {
+    state.personFiltered = null;
+    schedulePersonFilter(0);
+  }
   state.activeRatio = id;
   $$(".ratio-tab").forEach((button) => {
     const active = button.dataset.ratio === id;
@@ -3178,8 +3217,8 @@ function saveSettings() {
   formIds.forEach((id) => {
     data[id] = document.getElementById(id).value;
   });
-  localStorage.setItem("cover-studio-settings-v2", JSON.stringify(data));
-  $("#saveState span").textContent = "已自动保存";
+  try { localStorage.setItem("cover-studio-settings-v2", JSON.stringify(data)); } catch {}
+  if (!booting) writeDraft(createHistorySnapshot());
   scheduleHistoryCommit();
   clearTimeout(toastTimer);
 }
@@ -3212,6 +3251,8 @@ function loadSettings() {
 }
 
 function resetSettings() {
+  if (busy() || !confirm("清空图片、文案和全部画幅设置？可撤销。")) return;
+  commitHistory();
   state.template = "classic";
   state.layoutLocked = true;
   state.adjustmentMode = "sync";
@@ -3349,6 +3390,7 @@ function getChineseFontLabel(family, fontData = null) {
 }
 
 async function exportCurrent() {
+  if (busy()) return showToast("请等待图片处理完成");
   const ratio = RATIOS[state.activeRatio];
   const exportCanvas = document.createElement("canvas");
   withRatioAdjustments(state.activeRatio, () => render(exportCanvas, state.activeRatio));
@@ -3358,6 +3400,7 @@ async function exportCurrent() {
 }
 
 async function exportAll() {
+  if (busy()) return showToast("请等待图片处理完成");
   const overlay = $("#exportOverlay");
   const button = $("#exportAllButton");
   overlay.classList.add("is-visible");
@@ -3390,6 +3433,7 @@ async function exportAll() {
     $("#exportProgressBar").style.width = "100%";
     const packageName = sanitizeFilename($("#line1Input").value.trim() || "未命名");
     downloadBlob(new Blob([zip], { type: "application/zip" }), `${packageName}-封面.zip`);
+    queueRender();
     showToast("全部封面已打包导出");
   } catch (error) {
     console.error(error);
@@ -3529,3 +3573,174 @@ function showToast(message) {
 }
 
 document.addEventListener("DOMContentLoaded", init);
+
+// A single atomic local draft. Images are encoded once per immutable asset.
+const assetBlobs = new WeakMap();
+const draftAssets = ["sceneImage", "personImage", "personCutout", "personOriginalCutout"];
+let booting = true, draftDB, revision = 0, draftTimer;
+const busy = () => loadingPerson || segmentationBusy || !!state.matteStroke;
+const saveLabel = text => { $("#saveState span").textContent = text; };
+
+function historyBytes() {
+  const assets = new Set(historyStack.flatMap(item => draftAssets.map(key => item[key])));
+  let bytes = 0;
+  for (const asset of assets) if (asset) bytes += asset.width * asset.height * 4;
+  return bytes;
+}
+
+async function restoreDraft() {
+  $("body").inert = true;
+  saveLabel("正在读取草稿");
+  try {
+    draftDB = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("cover-studio-" + location.pathname.replace(/index\.html$/, ""), 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("projects");
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+      req.onblocked = () => reject(Error("草稿库被占用"));
+    });
+    const draft = await new Promise((resolve, reject) => {
+      const req = draftDB.transaction("projects").objectStore("projects").get("current");
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    if (!draft) return;
+    await Promise.all(draftAssets.map(async key => {
+      const blob = draft[key];
+      if (!blob) return;
+      const image = await loadImageFromFile(blob);
+      draft[key] = key.endsWith("Cutout") ? cloneCanvas(image) : image;
+      assetBlobs.set(draft[key], blob);
+    }));
+    restoreHistorySnapshot(draft);
+  } catch (error) {
+    console.warn(error);
+    draftDB = null;
+    saveLabel("草稿不可用");
+    showToast("本地草稿不可用，请及时导出");
+  } finally {
+    booting = false;
+    $("body").inert = false;
+  }
+}
+
+function writeDraft(snapshot) {
+  if (!draftDB || busy()) return;
+  const version = ++revision;
+  clearTimeout(draftTimer);
+  saveLabel("保存中…");
+  draftTimer = setTimeout(async () => {
+    try {
+      const record = { ...snapshot };
+      await Promise.all(draftAssets.map(async key => {
+        const asset = snapshot[key];
+        if (!asset) return;
+        if (!assetBlobs.has(asset)) assetBlobs.set(asset, canvasToBlob(asset));
+        record[key] = await assetBlobs.get(asset);
+        if (!record[key]) throw Error("图片编码失败");
+      }));
+      if (version !== revision) return;
+      await new Promise((resolve, reject) => {
+        const tx = draftDB.transaction("projects", "readwrite");
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+        tx.objectStore("projects").put(record, "current");
+      });
+      if (version === revision) saveLabel("草稿已存本机");
+    } catch (error) {
+      console.warn(error);
+      if (version === revision) saveLabel("保存失败，请导出");
+    }
+  }, 180);
+}
+
+function snapPerson(event) {
+  const shell = $("#canvasShell");
+  const x = $("#personX"), y = $("#personY");
+  if (!state.personDrawTransform) return;
+  const centerY = Math.round(50 + 50 * state.personDrawTransform.height / canvas.height);
+  const nearX = !event.altKey && Math.abs(+x.value - 50) <= 1;
+  const nearY = !event.altKey && centerY <= +y.max && Math.abs(+y.value - centerY) <= 1;
+  if (nearX) x.value = 50;
+  if (nearY) y.value = centerY;
+  shell.classList.toggle("guideX", nearX);
+  shell.classList.toggle("guideY", nearY);
+}
+
+function bindStudio() {
+  $("#overview").onclick = () => openPicker(false);
+  $("#gallery").onclick = () => openPicker(true);
+  $("#closePicker").onclick = () => $("#picker").close();
+  $("#picker").onclose = () => { $("#choices").replaceChildren(); queueRender(); };
+  document.addEventListener("keydown", event => {
+    if ($("#picker").open || event.target.isContentEditable ||
+        event.target.matches("textarea,select,input:not([type=range])")) return;
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && key === "z") {
+      event.preventDefault();
+      event.shiftKey ? redoHistory() : undoHistory();
+    } else if (key === "escape") {
+      setMatteTool("none");
+      setSelectionTarget("none");
+    } else if (state.selectedTarget === "person" && key.startsWith("arrow") &&
+               !event.target.matches("input") && !busy()) {
+      event.preventDefault();
+      const id = ["arrowleft","arrowright"].includes(key) ? "personX" : "personY";
+      const input = document.getElementById(id);
+      input.value = +input.value + (event.shiftKey ? 5 : 1) * (["arrowleft","arrowup"].includes(key) ? -1 : 1);
+      syncOutput(id);
+      saveSettings();
+      queueRender();
+    }
+  });
+}
+
+// Render each option on demand, restoring editor controls and hit regions immediately.
+async function openPicker(templates) {
+  if (busy()) return showToast("请等待图片处理完成");
+  const dialog = $("#picker"), choices = $("#choices");
+  $("#pickerTitle").textContent = templates ? "模板预览 · 点击应用" : "全部画幅 · 点击进入编辑";
+  choices.replaceChildren();
+  dialog.showModal();
+  const buffer = document.createElement("canvas");
+  const ids = templates ? $$(".template-card").map(card => card.dataset.template) : Object.keys(RATIOS);
+  for (const id of ids) {
+    const ratioId = templates ? state.activeRatio : id;
+    const ratio = RATIOS[ratioId];
+    const button = document.createElement("button");
+    const thumb = document.createElement("canvas");
+    const label = templates ? document.querySelector('[data-template="' + id + '"] strong').textContent :
+      ratio.label + "  ·  " + ratio.width + " × " + ratio.height;
+    button.append(thumb, label);
+    button.classList.toggle("current", id === (templates ? state.template : state.activeRatio));
+    choices.append(button);
+    button.onclick = () => {
+      dialog.close();
+      commitHistory();
+      if (templates) { applyTemplate(id); showTemplatePageForSelection(); }
+      else { saveRatioAdjustments(); selectRatio(id); saveSettings(); }
+    };
+    await nextFrame();
+    if (!dialog.open || !button.isConnected) break;
+    const { template, titleHitAreas, personDrawTransform } = state;
+    const controls = createHistorySnapshot().controls;
+    try {
+      if (templates) {
+        state.template = id;
+        setAdjustmentValues(TEMPLATE_STYLES[id], false);
+        $("#titleAlign").value = TEMPLATE_STYLES[id].titleAlign || "auto";
+      } else if (state.adjustmentMode === "independent") {
+        setAdjustmentValues(state.ratioAdjustments[id], false);
+      }
+      render(buffer, ratioId);
+      const scale = 480 / Math.max(buffer.width, buffer.height);
+      thumb.width = Math.round(buffer.width * scale);
+      thumb.height = Math.round(buffer.height * scale);
+      thumb.getContext("2d").drawImage(buffer, 0, 0, thumb.width, thumb.height);
+    } finally {
+      setAdjustmentValues(controls, false);
+      Object.assign(state, { template, titleHitAreas, personDrawTransform });
+    }
+  }
+  buffer.width = 0;
+}

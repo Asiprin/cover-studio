@@ -81,6 +81,7 @@ const defaults = {
   line2Input: "我第一筷子不夹肉",
   fontFamily: "Source Han Serif CN",
   fontWeight: "900",
+  line1DX: "0", line1DY: "0", line2DX: "0", line2DY: "0",
   titleAlign: "auto",
   backgroundColor: "#eef0ec",
   outlineColor: "#ffffff",
@@ -158,6 +159,7 @@ const BACKGROUND_FILTER_IDS = new Set([
   "vignette"
 ]);
 const RATIO_ADJUSTMENT_IDS = new Set([
+  "line1DX", "line1DY", "line2DX", "line2DY",
   "outlineColor",
   "outlineStyle",
   "outlineWidth",
@@ -1485,6 +1487,7 @@ function setSelectionTarget(target) {
   const tabByTarget = {
     person: "person",
     scene: "background",
+    titles: "title",
     line1: "title",
     line2: "title"
   };
@@ -1492,6 +1495,13 @@ function setSelectionTarget(target) {
 }
 
 function getSelectionBounds(target = state.selectedTarget) {
+  if (target === "titles") {
+    const a = getSelectionBounds("line1"), b = getSelectionBounds("line2");
+    if (!a || !b) return a || b;
+    const x = Math.min(a.x,b.x), y = Math.min(a.y,b.y);
+    return { x,y,width:Math.max(a.x+a.width,b.x+b.width)-x,
+      height:Math.max(a.y+a.height,b.y+b.height)-y };
+  }
   if (target === "scene" && state.sceneImage) {
     return state.sceneDrawTransform || getMediaRect(RATIOS[state.activeRatio]);
   }
@@ -1523,6 +1533,7 @@ function updateSelectionOverlay() {
   caption.textContent = {
     scene: "背景图片",
     person: "人物",
+    titles: "已选 2 行",
     line1: "标题 1",
     line2: "标题 2"
   }[state.selectedTarget] || "";
@@ -1541,6 +1552,7 @@ function startSelectionResize(event, handleName) {
   const inputId = {
     person: "personScale",
     scene: "sceneScale",
+    titles: "titleScale",
     line1: "titleScale",
     line2: "titleScale"
   }[state.selectedTarget];
@@ -1592,6 +1604,15 @@ function bindPhotoGestures() {
     if (!event.target.closest("#canvasShell")) setSelectionTarget("none");
   });
 
+  canvas.addEventListener("dblclick", event => {
+    if (state.matteTool !== "none" || event.shiftKey || event.metaKey || event.ctrlKey) return;
+    const hit = findTitleHit(rectForEvent(event));
+    if (hit) {
+      setSelectionTarget(hit.inputId.slice(0,5));
+      openCanvasTextEditor(hit);
+    }
+  });
+
   canvas.addEventListener("pointerdown", (event) => {
     const point = rectForEvent(event);
     if (state.matteTool !== "none" && state.personCutout && state.personDrawTransform) {
@@ -1617,12 +1638,24 @@ function bindPhotoGestures() {
     }
     const textHit = findTitleHit(point);
     if (textHit && state.matteTool === "none") {
-      setSelectionTarget(textHit.inputId === "line1Input" ? "line1" : "line2");
+      const line = textHit.inputId.slice(0,5);
+      const current = state.selectedTarget;
+      const extend = event.shiftKey || event.ctrlKey || event.metaKey;
+      const both = current === "titles";
+      if (extend && (both || current === line)) {
+        setSelectionTarget(both ? (line === "line1" ? "line2" : "line1") : "none");
+        return;
+      }
+      const group = both || (extend && ["line1","line2"].includes(current));
+      setSelectionTarget(group ? "titles" : line);
+      const starts = (group ? ["line1","line2"] : [line]).map(id => ({
+        id, dx: +$("#"+id+"DX").value, dy: +$("#"+id+"DY").value
+      }));
       state.pendingTextClick = {
         pointerId: event.pointerId,
         clientX: event.clientX,
         clientY: event.clientY,
-        hit: textHit
+        starts, point, bounds: getSelectionBounds(), collapse: both && !extend ? line : null
       };
       canvas.setPointerCapture(event.pointerId);
       return;
@@ -1634,8 +1667,8 @@ function bindPhotoGestures() {
         pointerId: event.pointerId,
         clientX: event.clientX,
         clientY: event.clientY,
-        personX: Number($("#personX").value),
-        personY: Number($("#personY").value)
+        personX: (state.personDrawTransform.left + state.personDrawTransform.width/2) * 100 / canvas.width,
+        personY: (state.personDrawTransform.top + state.personDrawTransform.height) * 100 / canvas.height
       };
       canvas.style.cursor = "grabbing";
       return;
@@ -1663,6 +1696,20 @@ function bindPhotoGestures() {
   });
 
   canvas.addEventListener("pointermove", (event) => {
+    const drag = state.pendingTextClick;
+    if (drag && drag.pointerId === event.pointerId) {
+      if (!drag.moved && Math.hypot(event.clientX-drag.clientX,event.clientY-drag.clientY)<3) return;
+      drag.moved = true;
+      const b = drag.bounds, pt = rectForEvent(event);
+      const dx = clamp(pt.x-drag.point.x,-b.x,canvas.width-b.x-b.width)/canvas.width;
+      const dy = clamp(pt.y-drag.point.y,-b.y,canvas.height-b.y-b.height)/canvas.height;
+      for (const start of drag.starts) {
+        $("#"+start.id+"DX").value = start.dx + dx;
+        $("#"+start.id+"DY").value = start.dy + dy;
+      }
+      queueRender();
+      return;
+    }
     if (state.matteStroke && state.matteStroke.pointerId === event.pointerId) {
       const point = rectForEvent(event);
       continueMatteStroke(state.matteStroke, point);
@@ -1714,10 +1761,10 @@ function bindPhotoGestures() {
       return;
     }
     if (state.pendingTextClick && state.pendingTextClick.pointerId === event.pointerId) {
-      const moved = Math.hypot(event.clientX - state.pendingTextClick.clientX, event.clientY - state.pendingTextClick.clientY);
-      const hit = state.pendingTextClick.hit;
+      const drag = state.pendingTextClick;
       state.pendingTextClick = null;
-      if (moved < 8) openCanvasTextEditor(hit);
+      if (drag.moved) saveSettings();
+      else if (drag.collapse) setSelectionTarget(drag.collapse);
       return;
     }
     if (state.personDrag && state.personDrag.pointerId === event.pointerId) {
@@ -2112,6 +2159,7 @@ function selectRatio(id) {
     schedulePersonFilter(0);
   }
   state.activeRatio = id;
+  syncOutput("titleAlign");
   $$(".ratio-tab").forEach((button) => {
     const active = button.dataset.ratio === id;
     button.classList.toggle("is-active", active);
@@ -2390,12 +2438,13 @@ function drawTitle(ctx, ratio) {
   const titleScale = Number($("#titleScale").value) / 100;
   const titleYRatio = Number($("#titleY").value) / 100;
   let titleY = height * titleYRatio;
-  const maxWidth = width * layout.titleWidth;
+  const split = state.template === "top-dialogue" && width > height;
+  const maxWidth = width * (split ? 0.49 : layout.titleWidth);
   const baseSize = Math.min(width * 0.125, height * 0.12) * titleScale;
 
   ctx.save();
   const alignMode = $("#titleAlign").value || "auto";
-  const effectiveAlign = alignMode === "auto" ? (layout.titleAlign || "left") : alignMode;
+  const effectiveAlign = split ? "left" : alignMode === "auto" ? (layout.titleAlign || "left") : alignMode;
   const centered = effectiveAlign === "center";
   const rightAligned = effectiveAlign === "right";
   ctx.textAlign = centered ? "center" : rightAligned ? "right" : "left";
@@ -2420,39 +2469,47 @@ function drawTitle(ctx, ratio) {
     : Math.max(height * 0.035, Math.min(titleY, mediaTop - totalHeight - mediaGap));
   const firstWidth = measureTextWidth(ctx, line1, fontFamily, fontWeight, firstSize);
   const secondWidth = line2 ? measureTextWidth(ctx, line2, fontFamily, fontWeight, secondSize) : 0;
-  const contentLeft = width * (1 - layout.titleWidth) / 2;
+  if (split) titleY = (height-totalHeight)/2 + height*(titleYRatio-0.09);
+  const contentLeft = split ? width*0.06 : width * (1 - layout.titleWidth) / 2;
   const contentRight = contentLeft + maxWidth;
   const anchorX = centered ? width / 2 : rightAligned ? contentRight : contentLeft;
   const firstX = centered ? anchorX - firstWidth / 2 : rightAligned ? anchorX - firstWidth : anchorX;
   const secondX = centered ? anchorX - secondWidth / 2 : rightAligned ? anchorX - secondWidth : anchorX;
-  state.titleHitAreas = [{
+  const x1 = clamp(firstX + width * Number($("#line1DX").value),0,width-firstWidth);
+  const x2 = clamp(secondX + width * Number($("#line2DX").value),0,width-secondWidth);
+  const y1 = clamp(titleY + height * Number($("#line1DY").value),0,height-firstSize*1.08);
+  const y2 = clamp(titleY+firstSize+gap + height * Number($("#line2DY").value),0,height-secondSize*1.08);
+  const areas = [{
     inputId: "line1Input",
-    x: firstX,
-    y: titleY,
+    x: x1, y: y1,
     width: firstWidth,
     height: firstSize * 1.08
   }];
   if (line2) {
-    state.titleHitAreas.push({
+    areas.push({
       inputId: "line2Input",
-      x: secondX,
-      y: titleY + firstSize + gap,
+      x: x2, y: y2,
       width: secondWidth,
       height: secondSize * 1.08
     });
   }
 
+  if (ctx.canvas === canvas) state.titleHitAreas = areas;
   if (fullBleedTitle) {
     const backdropHeight = Number($("#titleBackdropHeight").value) * width / 1080;
     const backdropY = 0;
-    drawTitleBackdrop(ctx, 0, backdropY, width, backdropHeight);
+    if (split) {
+      ctx.save();
+      ctx.transform(0,1,1,0,0,0);
+      drawTitleBackdrop(ctx,0,0,height,width*clamp(+$("#titleBackdropHeight").value/280,0.35,1));
+      ctx.restore();
+    } else drawTitleBackdrop(ctx, 0, backdropY, width, backdropHeight);
   }
 
   if (line2) {
     drawMarker(
       ctx,
-      secondX,
-      titleY + firstSize + gap,
+      x2, y2,
       secondWidth,
       secondSize,
       width
@@ -2464,13 +2521,13 @@ function drawTitle(ctx, ratio) {
   if (!hideEditedLine || state.editingTitleInputId !== "line1Input") {
     ctx.fillStyle = $("#textColor").value;
     ctx.font = `${fontWeight} ${firstSize}px "${fontFamily}", serif`;
-    ctx.fillText(line1, anchorX, titleY);
+    ctx.fillText(line1, anchorX+x1-firstX, y1);
   }
 
   if (line2 && (!hideEditedLine || state.editingTitleInputId !== "line2Input")) {
     ctx.fillStyle = TEMPLATE_STYLES[state.template]?.markerTextColor || $("#textColor").value;
     ctx.font = `${fontWeight} ${secondSize}px "${fontFamily}", serif`;
-    ctx.fillText(line2, anchorX, titleY + firstSize + gap);
+    ctx.fillText(line2, anchorX+x2-secondX, y2);
   }
   clearTextShadow(ctx);
   ctx.restore();
@@ -2989,10 +3046,17 @@ function skinLikelihood(red, green, blue) {
   return Math.max(0, Math.min(1, warmth * balance * exposure));
 }
 
+function personAnchorX(ratio, subjectWidth) {
+  const requested = ratio.width * Number($("#personX").value) / 100;
+  if (state.template !== "top-dialogue" || ratio.width <= ratio.height) return requested;
+  return Math.max(requested, Math.min(ratio.width * 0.78, ratio.width * 0.56 + subjectWidth / 2));
+}
+
 function drawPerson(ctx, ratio) {
   const media = getMediaRect(ratio);
   ctx.save();
-  ctx.rect(media.x, 0, media.width, Math.min(ratio.height, media.y + media.height));
+  ctx.beginPath();
+  ctx.rect(media.x, 0, media.width, ratio.height);
   ctx.clip();
 
   if (!state.personCutout || !state.personBounds) {
@@ -3006,8 +3070,9 @@ function drawPerson(ctx, ratio) {
   const scale = Number($("#personScale").value) / 100;
   const targetWidth = media.width * ratio.layout.personWidth * scale;
   const targetHeight = targetWidth * bounds.height / bounds.width;
-  const x = width * Number($("#personX").value) / 100;
-  const y = height * Number($("#personY").value) / 100;
+  const x = personAnchorX(ratio, targetWidth);
+  // Keep a small part of the subject reachable after dragging below the canvas.
+  const y = Math.min(height * Number($("#personY").value) / 100, height + targetHeight * 0.88);
   const outlineWidth = Number($("#outlineWidth").value) * Math.min(1.25, Math.max(0.85, width / 1080));
   const outlineColor = $("#outlineColor").value;
   const outlineStyle = $("#outlineStyle").value;
@@ -3017,7 +3082,7 @@ function drawPerson(ctx, ratio) {
     : applyGPUPixelPersonFilter(source);
   const drawX = -targetWidth / 2;
   const drawY = -targetHeight;
-  state.personDrawTransform = {
+  if (ctx.canvas === canvas) state.personDrawTransform = {
     left: x + drawX,
     top: y + drawY,
     width: targetWidth,
@@ -3040,7 +3105,7 @@ function drawPerson(ctx, ratio) {
 
 function drawPersonPlaceholder(ctx, ratio) {
   const { width, height } = ratio;
-  const x = width * Number($("#personX").value) / 100;
+  const x = personAnchorX(ratio, width * 0.15);
   const y = height * Number($("#personY").value) / 100;
   const radius = width * 0.075;
   ctx.save();
@@ -3074,7 +3139,10 @@ function syncOutput(id) {
   const input = document.getElementById(id);
   if (id === "titleAlign") {
     $$("#titleAlignment button").forEach((button) => {
-      const active = button.dataset.titleAlign === input.value;
+      const ratio = RATIOS[state.activeRatio];
+      const split = state.template === "top-dialogue" && ratio.width > ratio.height;
+      button.disabled = split && button.dataset.titleAlign !== "left";
+      const active = button.dataset.titleAlign === (split ? "left" : input.value);
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", String(active));
     });
@@ -3660,7 +3728,7 @@ function snapPerson(event) {
   if (!state.personDrawTransform) return;
   const centerY = Math.round(50 + 50 * state.personDrawTransform.height / canvas.height);
   const nearX = !event.altKey && Math.abs(+x.value - 50) <= 1;
-  const nearY = !event.altKey && centerY <= +y.max && Math.abs(+y.value - centerY) <= 1;
+  const nearY = !event.altKey && centerY >= +y.min && centerY <= +y.max && Math.abs(+y.value - centerY) <= 1;
   if (nearX) x.value = 50;
   if (nearY) y.value = centerY;
   shell.classList.toggle("guideX", nearX);

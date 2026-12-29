@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>cover-studio - 多比例封面编辑器</title>
-  <link rel="stylesheet" href="./styles.css?v=studio2">
-  <script defer src="./app.js?v=studio2"></script>
+  <link rel="stylesheet" href="./styles.css?v=studio3">
+  <script defer src="./app.js?v=studio3"></script>
 </head>
 <body>
   <div class="ambient-grid" aria-hidden="true"></div>
@@ -109,7 +109,7 @@
       <section class="control-section">
         <div class="section-title">
           <h2>封面文案</h2>
-          <span class="section-note">建议每行 4–10 字</span>
+          <span class="section-note">单击拖动 · 双击编辑 · Shift 多选</span>
         </div>
 
         <label class="field">
@@ -417,7 +417,7 @@
         </label>
         <label class="slider-field">
           <span><span>垂直位置</span><output id="personYValue">95%</output></span>
-          <input id="personY" type="range" min="45" max="105" value="95">
+          <input id="personY" type="range" min="45" max="220" value="95">
         </label>
 
         <div class="filter-block">
@@ -509,6 +509,10 @@
             <button data-title-align="center" aria-label="居中对齐" title="居中对齐" aria-pressed="false"><i data-lucide="align-center"></i></button>
             <button data-title-align="right" aria-label="右对齐" title="右对齐" aria-pressed="false"><i data-lucide="align-right"></i></button>
           </div>
+          <input type="hidden" id="line1DX" value="0">
+          <input type="hidden" id="line1DY" value="0">
+          <input type="hidden" id="line2DX" value="0">
+          <input type="hidden" id="line2DY" value="0">
           <input id="titleAlign" type="hidden" value="auto">
         </div>
         <div class="filter-block">

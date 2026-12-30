@@ -1507,7 +1507,10 @@ function getSelectionBounds(target = state.selectedTarget) {
   }
   if (target === "person" && state.personDrawTransform) {
     const { left, top, width, height } = state.personDrawTransform;
-    return { x: left, y: top, width, height };
+    const clip = personClip(RATIOS[state.activeRatio]);
+    const x = Math.max(left, clip.x), y = Math.max(top, 0);
+    return { x, y, width: Math.min(left+width,clip.x+clip.width)-x,
+      height: Math.min(top+height,clip.bottom)-y };
   }
   if (target === "line1" || target === "line2") {
     const inputId = target === "line1" ? "line1Input" : "line2Input";
@@ -1606,7 +1609,9 @@ function bindPhotoGestures() {
 
   canvas.addEventListener("dblclick", event => {
     if (state.matteTool !== "none" || event.shiftKey || event.metaKey || event.ctrlKey) return;
-    const hit = findTitleHit(rectForEvent(event));
+    const point = rectForEvent(event);
+    if (isPointInsidePerson(point)) return;
+    const hit = findTitleHit(point);
     if (hit) {
       setSelectionTarget(hit.inputId.slice(0,5));
       openCanvasTextEditor(hit);
@@ -1615,14 +1620,14 @@ function bindPhotoGestures() {
 
   canvas.addEventListener("pointerdown", (event) => {
     const point = rectForEvent(event);
+    commitHistory();
     if (state.matteTool !== "none" && state.personCutout && state.personDrawTransform) {
       const transform = state.personDrawTransform;
       const insidePerson = point.x >= transform.left && point.x <= transform.left + transform.width &&
         point.y >= transform.top && point.y <= transform.top + transform.height;
-      if (insidePerson) {
+      if (insidePerson && insidePersonClip(point)) {
         setSelectionTarget("person");
         canvas.setPointerCapture(event.pointerId);
-        commitHistory();
         state.personCutout = cloneCanvas(state.personCutout);
         state.matteStroke = {
           pointerId: event.pointerId,
@@ -1636,7 +1641,8 @@ function bindPhotoGestures() {
         return;
       }
     }
-    const textHit = findTitleHit(point);
+    const onPerson = isPointInsidePerson(point);
+    const textHit = onPerson ? null : findTitleHit(point);
     if (textHit && state.matteTool === "none") {
       const line = textHit.inputId.slice(0,5);
       const current = state.selectedTarget;
@@ -1660,7 +1666,7 @@ function bindPhotoGestures() {
       canvas.setPointerCapture(event.pointerId);
       return;
     }
-    if (state.matteTool === "none" && isPointInsidePerson(point)) {
+    if (state.matteTool === "none" && onPerson) {
       setSelectionTarget("person");
       canvas.setPointerCapture(event.pointerId);
       state.personDrag = {
@@ -1810,11 +1816,19 @@ function bindPhotoGestures() {
   }, { passive: false });
 }
 
+function insidePersonClip(point) {
+  const clip = personClip(RATIOS[state.activeRatio]);
+  return point.x >= clip.x && point.x < clip.x + clip.width && point.y >= 0 && point.y < clip.bottom;
+}
+
 function isPointInsidePerson(point) {
-  const transform = state.personDrawTransform;
-  return Boolean(state.personCutout && transform) &&
-    point.x >= transform.left && point.x <= transform.left + transform.width &&
-    point.y >= transform.top && point.y <= transform.top + transform.height;
+  const t = state.personDrawTransform;
+  if (!state.personCutout || !t || !insidePersonClip(point) ||
+      point.x < t.left || point.x >= t.left+t.width ||
+      point.y < t.top || point.y >= t.top+t.height) return false;
+  // Transparent cutout pixels should pass clicks through to the title.
+  const p = mapPointToPersonSource(point, t, t.bounds);
+  return state.personCutout.getContext("2d").getImageData(Math.floor(p.x),Math.floor(p.y),1,1).data[3] > 8;
 }
 
 function mapPointToPersonSource(point, transform, bounds) {
@@ -2016,6 +2030,11 @@ function resetMatte() {
 function scheduleHistoryCommit(delay = 120) {
   if (restoringHistory) return;
   clearTimeout(historyTimer);
+  if (!booting && !busy() && historyIndex >= 0 &&
+      snapshotSignature(createHistorySnapshot()) !== snapshotSignature(historyStack[historyIndex])) {
+    $("#undoButton").disabled = false;
+    $("#redoButton").disabled = true;
+  }
   historyTimer = setTimeout(commitHistory, delay);
 }
 
@@ -2069,6 +2088,7 @@ function snapshotSignature(snapshot) {
 
 function commitHistory() {
   if (restoringHistory || booting || busy()) return;
+  clearTimeout(historyTimer);
   const snapshot = createHistorySnapshot();
   const signature = snapshotSignature(snapshot);
   if (historyIndex >= 0 && snapshotSignature(historyStack[historyIndex]) === signature) {
@@ -2079,7 +2099,7 @@ function commitHistory() {
   historyStack.push(snapshot);
   writeDraft(snapshot);
   // Keep full-resolution brush history bounded.
-  while (historyStack.length > 1 && (historyStack.length > 50 || historyBytes() > 160 * 1024 ** 2)) historyStack.shift();
+  while (historyStack.length > 2 && (historyStack.length > 50 || historyBytes() > 160 * 1024 ** 2)) historyStack.shift();
   historyIndex = historyStack.length - 1;
   updateHistoryButtons();
 }
@@ -2118,8 +2138,8 @@ function restoreHistorySnapshot(snapshot) {
   if (state.personCutout) schedulePersonFilter(0);
   queueRender();
   updateTemplateDependentControls();
-  restoringHistory = false;
   if (!booting) saveSettings();
+  restoringHistory = false;
   updateHistoryButtons();
 }
 
@@ -2132,8 +2152,7 @@ function undoHistory() {
 }
 
 function redoHistory() {
-  if (busy()) return;
-  commitHistory();
+  if (busy() || $("#redoButton").disabled) return;
   if (historyIndex >= historyStack.length - 1) return;
   historyIndex += 1;
   restoreHistorySnapshot(historyStack[historyIndex]);
@@ -2196,8 +2215,8 @@ function render(targetCanvas = canvas, ratioId = state.activeRatio) {
 
   drawPaperTexture(ctx, ratio.width, ratio.height);
   drawMedia(ctx, ratio);
-  drawPerson(ctx, ratio);
   drawTitle(ctx, ratio);
+  drawPerson(ctx, ratio);
   if (targetCanvas === canvas) updateSelectionOverlay();
 }
 
@@ -3052,15 +3071,20 @@ function personAnchorX(ratio, subjectWidth) {
   return Math.max(requested, Math.min(ratio.width * 0.78, ratio.width * 0.56 + subjectWidth / 2));
 }
 
-function drawPerson(ctx, ratio) {
+function personClip(ratio) {
   const media = getMediaRect(ratio);
+  return { x: media.x, width: media.width, bottom: Math.min(ratio.height, media.y + media.height) };
+}
+
+function drawPerson(ctx, ratio) {
+  const media = personClip(ratio);
   ctx.save();
   ctx.beginPath();
-  ctx.rect(media.x, 0, media.width, ratio.height);
+  ctx.rect(media.x, 0, media.width, media.bottom);
   ctx.clip();
 
   if (!state.personCutout || !state.personBounds) {
-    if (ctx.canvas === canvas) drawPersonPlaceholder(ctx, ratio);
+    if (ctx.canvas === canvas) { state.personDrawTransform = null; drawPersonPlaceholder(ctx, ratio); }
     ctx.restore();
     return;
   }
@@ -3072,7 +3096,7 @@ function drawPerson(ctx, ratio) {
   const targetHeight = targetWidth * bounds.height / bounds.width;
   const x = personAnchorX(ratio, targetWidth);
   // Keep a small part of the subject reachable after dragging below the canvas.
-  const y = Math.min(height * Number($("#personY").value) / 100, height + targetHeight * 0.88);
+  const y = Math.min(height * Number($("#personY").value) / 100, media.bottom + targetHeight * 0.88);
   const outlineWidth = Number($("#outlineWidth").value) * Math.min(1.25, Math.max(0.85, width / 1080));
   const outlineColor = $("#outlineColor").value;
   const outlineStyle = $("#outlineStyle").value;
@@ -3651,6 +3675,8 @@ const saveLabel = text => { $("#saveState span").textContent = text; };
 
 function historyBytes() {
   const assets = new Set(historyStack.flatMap(item => draftAssets.map(key => item[key])));
+  // The live images already exist without undo. Charge only retained older assets.
+  for (const key of draftAssets) assets.delete(state[key]);
   let bytes = 0;
   for (const asset of assets) if (asset) bytes += asset.width * asset.height * 4;
   return bytes;
@@ -3741,12 +3767,14 @@ function bindStudio() {
   $("#closePicker").onclick = () => $("#picker").close();
   $("#picker").onclose = () => { $("#choices").replaceChildren(); queueRender(); };
   document.addEventListener("keydown", event => {
-    if ($("#picker").open || event.target.isContentEditable ||
-        event.target.matches("textarea,select,input:not([type=range])")) return;
+    if ($("#picker").open || event.isComposing || event.target.isContentEditable) return;
     const key = event.key.toLowerCase();
     if ((event.metaKey || event.ctrlKey) && key === "z") {
       event.preventDefault();
+      if (state.editingTitleInputId) $("#canvasTextEditor").blur();
       event.shiftKey ? redoHistory() : undoHistory();
+    } else if (event.target.matches("textarea,select,input:not([type=range])")) {
+      return;
     } else if (key === "escape") {
       setMatteTool("none");
       setSelectionTarget("none");
@@ -3760,7 +3788,7 @@ function bindStudio() {
       saveSettings();
       queueRender();
     }
-  });
+  }, true);
 }
 
 // Render each option on demand, restoring editor controls and hit regions immediately.
